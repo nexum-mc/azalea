@@ -476,6 +476,7 @@ impl GamePacketHandler<'_> {
                             display_name: updated_info.display_name.clone(),
                         };
                         tab_list.insert(updated_info.profile.uuid, info.clone());
+                        tab_list_resource.insert(updated_info.profile.uuid, info.clone());
                         add_player_events.write(AddPlayerEvent {
                             entity: self.player,
                             info,
@@ -492,6 +493,16 @@ impl GamePacketHandler<'_> {
                         if p.actions.update_display_name {
                             info.display_name.clone_from(&updated_info.display_name);
                         }
+                        if let Some(shared) = tab_list_resource.get_mut(&updated_info.profile.uuid)
+                        {
+                            shared.gamemode = info.gamemode;
+                            shared.latency = info.latency;
+                            if p.actions.update_display_name {
+                                shared.display_name.clone_from(&info.display_name);
+                            }
+                        } else {
+                            tab_list_resource.insert(updated_info.profile.uuid, info.clone());
+                        }
                         update_player_events.write(UpdatePlayerEvent {
                             entity: self.player,
                             info: info.clone(),
@@ -501,8 +512,10 @@ impl GamePacketHandler<'_> {
                         debug!("Ignoring PlayerInfoUpdate for unknown player {uuid}");
                     }
                 }
-
-                *tab_list_resource = tab_list.clone().into();
+                // the resource is patched entry by entry above: cloning the
+                // whole tab list on every update (latency, display names) cost
+                // O(players) per packet per bot, which stalled swarms of ~100
+                // bots for seconds while they joined
             },
         );
     }
