@@ -182,6 +182,10 @@ async fn run_schedule_loop(
             let elapsed = now.duration_since(last_update);
             if elapsed < UPDATE_DURATION_TARGET {
                 time::sleep(UPDATE_DURATION_TARGET - elapsed).await;
+            } else {
+                // an overloaded loop never sleeps; still hand control back to tokio once per
+                // update so other tasks on this thread run and the task's coop budget resets
+                tokio::task::yield_now().await;
             }
         }
         last_update = Some(now);

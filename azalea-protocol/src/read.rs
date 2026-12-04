@@ -352,7 +352,14 @@ where
 {
     let mut framed = FramedRead::new(stream, BytesCodec::new());
 
-    let Some(message) = future::block_on(future::poll_once(framed.next())) else {
+    // `unconstrained`: this is polled from the ECS loop, which itself runs inside a tokio task. Tokio
+    // gives a task a budget of ~128 I/O operations per poll and, once it is spent, makes every
+    // socket read return Pending until the task yields. The ECS loop only yields when an update
+    // finishes early, so with many bots the budget ran out after the first sockets and the rest
+    // were starved for seconds (data sitting in the kernel, keepalives unanswered, kicks).
+    let Some(message) = future::block_on(future::poll_once(tokio::task::unconstrained(
+        framed.next(),
+    ))) else {
         // nothing yet
         return Ok(None);
     };
