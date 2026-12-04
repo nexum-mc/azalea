@@ -618,10 +618,12 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
         // fast path
         return true;
     }
-    if !block_state.is_collision_shape_empty() {
-        return false;
-    }
     let registry_block = BlockKind::from(block_state);
+    if !block_state.is_collision_shape_empty() {
+        // carpets are 1/16 of a block high: walking onto one is a step the
+        // physics climbs on its own, so they don't block the way
+        return is_carpet(registry_block);
+    }
     if registry_block == BlockKind::Water {
         return false;
     }
@@ -656,6 +658,12 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
     }
 
     true
+}
+
+/// Carpets (wool, moss, pale moss): thin enough to walk over like air.
+fn is_carpet(block: BlockKind) -> bool {
+    azalea_registry::tags::blocks::WOOL_CARPETS.contains(&block)
+        || matches!(block, BlockKind::MossCarpet | BlockKind::PaleMossCarpet)
 }
 
 /// Whether this block has a solid hitbox at the top (i.e. we can stand on it
@@ -718,6 +726,25 @@ pub fn is_block_state_standable(block_state: BlockState) -> bool {
 pub fn is_block_state_water(block_state: BlockState) -> bool {
     // only the default blockstate, which is source blocks
     block_state == BlockState::from(BlockKind::Water)
+}
+
+#[cfg(test)]
+mod carpet_tests {
+    use super::*;
+
+    #[test]
+    fn carpets_are_passable_but_not_standable() {
+        for block in [
+            BlockKind::BlueCarpet,
+            BlockKind::WhiteCarpet,
+            BlockKind::MossCarpet,
+        ] {
+            let state = BlockState::from(block);
+            assert!(is_block_state_passable(state), "{block:?}");
+            assert!(!is_block_state_standable(state), "{block:?}");
+        }
+        assert!(!is_block_state_passable(BlockState::from(BlockKind::Stone)));
+    }
 }
 
 #[cfg(test)]
