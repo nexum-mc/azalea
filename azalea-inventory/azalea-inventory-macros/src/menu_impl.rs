@@ -160,6 +160,14 @@ pub fn generate(input: &DeclareMenus) -> TokenStream {
                 }
             }
 
+            /// Like [`Menu::slots`], but borrows the items instead of cloning them.
+            ///
+            /// Cloning an [`ItemStack`] deep-copies its data components, so prefer this when
+            /// you only read the slots (for example every tick).
+            pub fn slot_refs(&self) -> Vec<&ItemStack> {
+                (0..self.len()).filter_map(|i| self.slot(i)).collect()
+            }
+
             /// Return the contents of the menu, not including the player's inventory.
             ///
             /// If you want to include the player's inventory, use [`Menu::slots`] instead.
