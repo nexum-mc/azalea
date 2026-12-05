@@ -33,7 +33,7 @@ impl Plugin for PacketPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            relative_updates::debug_detect_updates_received_on_local_entities,
+            relative_updates::debug_detect_updates_owner_on_local_entities,
         )
         .add_observer(game::handle_outgoing_packets_observer)
         .add_observer(config::handle_outgoing_packets_observer)

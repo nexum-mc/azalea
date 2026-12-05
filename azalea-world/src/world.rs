@@ -55,22 +55,11 @@ pub struct PartialEntityInfos {
     /// This will make `RelativeEntityUpdate` pretend this entity doesn't exist
     /// so it doesn't get modified from outside sources.
     pub owner_entity: Option<Entity>,
-    /// A counter for each entity that tracks how many updates we've observed
-    /// for it.
-    ///
-    /// This is used for shared worlds (i.e. swarms), to make sure we don't
-    /// update entities twice on accident.
-    pub updates_received: IntMap<azalea_core::entity_id::MinecraftEntityId, u32>,
-    // ^ note: using MinecraftEntityId for entity ids is acceptable here since
-    // there's no chance of collisions
 }
 
 impl PartialEntityInfos {
     pub fn new(owner_entity: Option<Entity>) -> Self {
-        Self {
-            owner_entity,
-            updates_received: IntMap::default(),
-        }
+        Self { owner_entity }
     }
 }
 

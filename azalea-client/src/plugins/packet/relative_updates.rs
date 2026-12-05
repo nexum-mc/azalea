@@ -1,24 +1,18 @@
 // How entity updates are processed (to avoid issues with shared worlds)
-// - each bot contains a map of { entity id: updates received }
-// - the shared world also contains a canonical "true" updates received for each
-//   entity
-// - when a client loads an entity, its "updates received" is set to the same as
-//   the global "updates received"
-// - when the shared world sees an entity for the first time, the "updates
-//   received" is set to 1.
-// - clients can force the shared "updates received" to 0 to make it so certain
-//   entities (i.e. other bots in our swarm) don't get confused and updated by
-//   other bots
-// - when a client gets an update to an entity, we check if our "updates
-//   received" is the same as the shared world's "updates received": if it is,
-//   then process the update and increment the client's and shared world's
-//   "updates received" if not, then we simply increment our local "updates
-//   received" and do nothing else
+// - every client in a shared world receives the same update packets for an
+//   entity it has loaded, so an update must be applied by one client only.
+// - that client is the entity's [`UpdatesOwner`]: the first client to get an
+//   update for it becomes the owner, and only the owner applies updates.
+// - when the owner no longer has the entity loaded (it was unloaded for it, the
+//   client changed worlds or disconnected: it left the entity's `LoadedBy`),
+//   the next client that gets an update for it becomes the new owner. This way
+//   an entity keeps moving as long as any client sees it.
+// - a client never updates another client's own entity (`LocalEntity`).
 
 use std::sync::Arc;
 
 use azalea_core::entity_id::MinecraftEntityId;
-use azalea_entity::LocalEntity;
+use azalea_entity::{LoadedBy, LocalEntity};
 use azalea_world::PartialWorld;
 use bevy_ecs::prelude::*;
 use derive_more::{Deref, DerefMut};
@@ -55,25 +49,44 @@ impl RelativeEntityUpdate {
     }
 }
 
-/// A component that counts the number of times this entity has been modified.
+/// The client that applies the updates of this entity in a shared world.
 ///
 /// This is used for making sure two clients don't do the same relative update
-/// on an entity.
+/// on an entity, while any client that has the entity loaded can take over
+/// when the owner stops seeing it.
 ///
 /// If an entity is local (i.e. it's a client/LocalEntity), this component
 /// should NOT be present in the entity.
-#[derive(Component, Debug, Deref, DerefMut)]
-pub struct UpdatesReceived(u32);
+#[derive(Component, Clone, Copy, Debug, Deref, DerefMut, PartialEq, Eq)]
+pub struct UpdatesOwner(pub Entity);
 
 pub type EntityUpdateQuery<'world, 'state, 'a> = Query<
     'world,
     'state,
     (
         &'a MinecraftEntityId,
-        Option<&'a UpdatesReceived>,
+        Option<&'a UpdatesOwner>,
         Option<&'a LocalEntity>,
+        Option<&'a LoadedBy>,
     ),
 >;
+
+/// Whether `client` applies the updates of an entity owned by `owner` and
+/// loaded by `loaded_by` (see [`UpdatesOwner`]). `Some(true)` means it does and
+/// becomes the owner.
+pub(crate) fn owns_updates(
+    client: Entity,
+    owner: Option<UpdatesOwner>,
+    loaded_by: Option<&LoadedBy>,
+) -> Option<bool> {
+    match owner {
+        Some(UpdatesOwner(owner)) if owner == client => Some(false),
+        // an entity without LoadedBy is never unloaded, so its owner keeps it
+        Some(UpdatesOwner(owner)) if loaded_by.is_none_or(|l| l.contains(&owner)) => None,
+        // nobody owns it yet, or the owner doesn't have it loaded anymore
+        _ => Some(true),
+    }
+}
 
 /// See [`RelativeEntityUpdate`] for details.
 ///
@@ -85,15 +98,15 @@ pub fn should_apply_entity_update(
     entity: Entity,
     entity_update_query: EntityUpdateQuery,
 ) -> bool {
-    let partial_entity_infos = &mut partial_world.entity_infos;
+    let client = partial_world.entity_infos.owner_entity;
 
-    if Some(entity) == partial_entity_infos.owner_entity {
+    if Some(entity) == client {
         // if the entity owns this partial world, it's always allowed to update
         // itself
         return true;
     };
 
-    let Ok((minecraft_entity_id, updates_received, local_entity)) = entity_update_query.get(entity)
+    let Ok((minecraft_entity_id, owner, local_entity, loaded_by)) = entity_update_query.get(entity)
     else {
         // this can happen when the entity despawns in the same Update that we
         // got a relative update for it
@@ -106,30 +119,24 @@ pub fn should_apply_entity_update(
         return false;
     }
 
-    let this_client_updates_received = partial_entity_infos
-        .updates_received
-        .get(minecraft_entity_id)
-        .copied();
-
-    let can_update = if let Some(updates_received) = updates_received {
-        this_client_updates_received.unwrap_or(1) == **updates_received
-    } else {
-        // no UpdatesReceived means the entity was just spawned
-        true
-    };
-    if can_update {
-        let new_updates_received = this_client_updates_received.unwrap_or(0) + 1;
-        partial_entity_infos
-            .updates_received
-            .insert(*minecraft_entity_id, new_updates_received);
-
-        commands
-            .entity(entity)
-            .insert(UpdatesReceived(new_updates_received));
-
+    let Some(client) = client else {
+        // a world without a client isn't shared with anyone
         return true;
+    };
+
+    match owns_updates(client, owner.copied(), loaded_by) {
+        None => false,
+        Some(false) => true,
+        Some(true) => {
+            if let Some(UpdatesOwner(previous)) = owner {
+                debug!(
+                    "{client:?} takes over the updates of entity {minecraft_entity_id:?} ({entity:?}) from {previous:?}"
+                );
+            }
+            commands.entity(entity).insert(UpdatesOwner(client));
+            true
+        }
     }
-    false
 }
 
 impl EntityCommand for RelativeEntityUpdate {
@@ -157,12 +164,61 @@ impl EntityCommand for RelativeEntityUpdate {
     }
 }
 
-/// A system that logs a warning if an entity has both [`UpdatesReceived`]
-/// and [`LocalEntity`].
-pub fn debug_detect_updates_received_on_local_entities(
-    query: Query<Entity, (With<LocalEntity>, With<UpdatesReceived>)>,
+/// A system that logs a warning if an entity has both [`UpdatesOwner`] and
+/// [`LocalEntity`].
+pub fn debug_detect_updates_owner_on_local_entities(
+    query: Query<Entity, (With<LocalEntity>, With<UpdatesOwner>)>,
 ) {
     for entity in &query {
-        warn!("Entity {entity:?} has both LocalEntity and UpdatesReceived");
+        warn!("Entity {entity:?} has both LocalEntity and UpdatesOwner");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn entities() -> (Entity, Entity, Entity) {
+        let mut world = World::new();
+        (
+            world.spawn_empty().id(),
+            world.spawn_empty().id(),
+            world.spawn_empty().id(),
+        )
+    }
+
+    #[test]
+    fn the_first_client_to_get_an_update_owns_the_entity() {
+        let (a, _, _) = entities();
+        assert_eq!(owns_updates(a, None, None), Some(true));
+    }
+
+    #[test]
+    fn only_the_owner_applies_updates_while_it_has_the_entity_loaded() {
+        let (a, b, _) = entities();
+        let loaded = LoadedBy(HashSet::from([a, b]));
+        assert_eq!(
+            owns_updates(a, Some(UpdatesOwner(a)), Some(&loaded)),
+            Some(false)
+        );
+        assert_eq!(owns_updates(b, Some(UpdatesOwner(a)), Some(&loaded)), None);
+    }
+
+    #[test]
+    fn another_client_takes_over_when_the_owner_unloads_the_entity() {
+        let (a, b, c) = entities();
+        let loaded = LoadedBy(HashSet::from([b, c]));
+        assert_eq!(
+            owns_updates(b, Some(UpdatesOwner(a)), Some(&loaded)),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_entity_that_is_never_unloaded_keeps_its_owner() {
+        let (a, b, _) = entities();
+        assert_eq!(owns_updates(b, Some(UpdatesOwner(a)), None), None);
     }
 }

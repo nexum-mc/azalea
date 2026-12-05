@@ -42,7 +42,10 @@ use crate::{
     movement::{KnockbackData, KnockbackEvent},
     packet::{
         as_system, declare_packet_handlers,
-        relative_updates::{EntityUpdateQuery, RelativeEntityUpdate, should_apply_entity_update},
+        relative_updates::{
+            EntityUpdateQuery, RelativeEntityUpdate, UpdatesOwner, owns_updates,
+            should_apply_entity_update,
+        },
     },
     player::{GameProfileComponent, PlayerInfo},
     tick_counter::TicksConnected,
@@ -583,6 +586,7 @@ impl GamePacketHandler<'_> {
             Query<(&mut EntityIdIndex, Option<&WorldName>, Option<&TabList>)>,
             Query<&mut LoadedBy>,
             Query<Entity>,
+            Query<(Option<&UpdatesOwner>, &mut Position), Without<LocalEntity>>,
             Res<Worlds>,
             ResMut<EntityUuidIndex>,
         )>(
@@ -592,6 +596,7 @@ impl GamePacketHandler<'_> {
                 mut query,
                 mut loaded_by_query,
                 entity_query,
+                mut owner_query,
                 worlds,
                 mut entity_uuid_index,
             )| {
@@ -628,6 +633,22 @@ impl GamePacketHandler<'_> {
                         return;
                     };
                     loaded_by.insert(self.player);
+
+                    // if no client that has the entity loaded applies its
+                    // updates, we do from now on, starting from the position
+                    // in this packet (the one in the ecs is stale)
+                    if let Ok((owner, mut position)) = owner_query.get_mut(ecs_entity)
+                        && owns_updates(self.player, owner.copied(), Some(&loaded_by)) == Some(true)
+                    {
+                        commands
+                            .entity(ecs_entity)
+                            .insert(UpdatesOwner(self.player));
+                        **position = p.position;
+                        debug!(
+                            "{:?} takes over the updates of entity {entity_id:?} ({ecs_entity:?}) as it loads it",
+                            self.player
+                        );
+                    }
 
                     // per-client id index
                     entity_id_index.insert(entity_id, ecs_entity);
